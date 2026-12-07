@@ -69,6 +69,26 @@ Adding an account, once:
 Ending the work for an account: revoke its Apple key in App Store Connect and remove the service account from
 its Play Console. The encrypted files stay in git history, but a revoked key is useless.
 
+## iOS app extensions
+
+An app extension (notification service, widget, share) is a second target with its own App ID and App Store
+profile. List it in `fastlane/ship.yml`; `ios setup` and `ios release` register it, make its profile and sign it
+with the app:
+
+```yaml
+ios:
+  extensions:
+    - target: NotificationService          # Xcode target name
+      bundle_id: com.example.app.NotificationService   # default: <app bundle id>.<target>
+      capabilities: []                     # default: none
+      entitlements: ios/NotificationService/NotificationService.entitlements  # checked when it exists
+```
+
+The extension's Info.plist should use `$(FLUTTER_BUILD_NAME)` / `$(FLUTTER_BUILD_NUMBER)` (its build configurations
+based on `Flutter/Generated.xcconfig`) so it carries the app's version, and Runner's "Embed Foundation Extensions"
+phase must come before "Thin Binary", or Xcode reports a dependency cycle. Maya's
+`tools/add-notification-extension.rb` adds such a target with the xcodeproj gem, from any OS.
+
 ## App layout
 
 ```

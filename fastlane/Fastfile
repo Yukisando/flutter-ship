@@ -721,6 +721,17 @@ module Ship
     ios['bundle_id'] || package
   end
 
+  # App extensions signed with the app (ship.yml ios.extensions), e.g. a notification service extension:
+  #   extensions: [{ target: NotificationService, bundle_id: com.example.app.NotificationService }]
+  # Each gets its own App ID and App Store profile; capabilities default to none.
+  def ios_extensions
+    (ios['extensions'] || []).map do |e|
+      t = e['target'] or UI.user_error!('ship.yml ios.extensions: every entry needs a target')
+      { 'target' => t, 'bundle_id' => e['bundle_id'] || "#{bundle_id}.#{t}",
+        'capabilities' => e['capabilities'] || [], 'entitlements' => e['entitlements'] || "ios/#{t}/#{t}.entitlements" }
+    end
+  end
+
   # The team comes with the App Store Connect key (vault_add_asc_key team_id:), so an app names
   # one Apple account. ios.team_id in ship.yml is only needed for keys stored without a team.
   def team_id
@@ -783,20 +794,21 @@ module Ship
   }.freeze
 
   # Registers the bundle id with the capabilities the app needs. Idempotent.
-  def ensure_bundle_id!
+  def ensure_bundle_id!(identifier = bundle_id, caps = nil, label = nil)
     connect_asc!
-    bid = Spaceship::ConnectAPI::BundleId.find(bundle_id)
+    caps ||= ios['capabilities'] || ['PUSH_NOTIFICATIONS']
+    bid = Spaceship::ConnectAPI::BundleId.find(identifier)
     unless bid
-      bid = Spaceship::ConnectAPI::BundleId.create(name: app['app_name'].to_s.gsub(/[^A-Za-z0-9 ]/, ''),
-                                                   platform: 'IOS', identifier: bundle_id)
-      UI.success("Registered bundle id #{bundle_id}")
+      bid = Spaceship::ConnectAPI::BundleId.create(name: "#{app['app_name']} #{label}".strip.gsub(/[^A-Za-z0-9 ]/, ''),
+                                                   platform: 'IOS', identifier: identifier)
+      UI.success("Registered bundle id #{identifier}")
     end
     have = bid.get_capabilities.map(&:capability_type)
-    (ios['capabilities'] || ['PUSH_NOTIFICATIONS']).each do |cap|
+    caps.each do |cap|
       next if have.include?(cap)
       next if PORTAL_ONLY_CAPABILITIES.include?(cap) # checked on the profile instead
       bid.create_capability(cap, settings: CAPABILITY_SETTINGS.fetch(cap, []))
-      UI.success("Enabled #{cap} on #{bundle_id}")
+      UI.success("Enabled #{cap} on #{identifier}")
     end
     bid
   end
@@ -877,41 +889,41 @@ module Ship
     dist['name'].to_s[/\A(?:Apple|iPhone|iOS) Distribution/] || 'Apple Distribution'
   end
 
-  def profile
-    rel = Vault.profile_path(bundle_id)
+  def profile(identifier = bundle_id)
+    rel = Vault.profile_path(identifier)
     Vault.exist?(rel) ? JSON.parse(Vault.read(rel)) : nil
   end
 
   # App Store provisioning profile for the bundle id, signed by the vault certificate.
   # Made again when the certificate changed, the profile expires, or a capability was added
   # (Apple invalidates the profile then).
-  def ensure_profile!(bid, dist)
-    p = profile
+  def ensure_profile!(bid, dist, identifier = bundle_id, entitlements = File.join('ios', 'Runner', 'Runner.entitlements'))
+    p = profile(identifier)
     if p && p['certificate_id'] == dist['id'] && still_valid?(p['expires'])
       live = Spaceship::ConnectAPI::Profile.all(filter: { id: p['id'] }).first
-      if live && live.profile_state == 'ACTIVE' && profile_missing_entitlements(p).empty?
+      if live && live.profile_state == 'ACTIVE' && profile_missing_entitlements(p, entitlements).empty?
         return p
       end
     end
-    name = "flutter-ship #{bundle_id} AppStore"
+    name = "flutter-ship #{identifier} AppStore"
     Spaceship::ConnectAPI::Profile.all(filter: { name: name }).each(&:delete!)
     prof = Spaceship::ConnectAPI::Profile.create(name: name, profile_type: 'IOS_APP_STORE',
                                                  bundle_id_id: bid.id, certificate_ids: [dist['id']])
     p = { 'id' => prof.id, 'uuid' => prof.uuid, 'name' => prof.name, 'content' => prof.profile_content,
           'expires' => Time.parse(prof.expiration_date.to_s).utc.iso8601, 'certificate_id' => dist['id'] }
-    Vault.write(Vault.profile_path(bundle_id), JSON.generate(p))
-    Vault.publish!("App Store profile for #{bundle_id}")
+    Vault.write(Vault.profile_path(identifier), JSON.generate(p))
+    Vault.publish!("App Store profile for #{identifier}")
     UI.success("Created profile '#{name}' (expires #{p['expires'][0, 10]})")
-    missing = profile_missing_entitlements(p)
+    missing = profile_missing_entitlements(p, entitlements)
     unless missing.empty?
-      UI.user_error!("The new profile lacks #{missing.join(', ')} from Runner.entitlements: "                      'add the capability to ios.capabilities in ship.yml, or tick it on the App ID in '                      'developer.apple.com > Identifiers (App Attest has no API), then run `ios setup` again')
+      UI.user_error!("The new profile lacks #{missing.join(', ')} from #{File.basename(entitlements)}: "                      'add the capability to ios.capabilities in ship.yml, or tick it on the App ID in '                      'developer.apple.com > Identifiers (App Attest has no API), then run `ios setup` again')
     end
     p
   end
 
   # Entitlement keys of ios/Runner/Runner.entitlements that the profile does not grant.
-  def profile_missing_entitlements(p)
-    file = File.join(root, 'ios', 'Runner', 'Runner.entitlements')
+  def profile_missing_entitlements(p, entitlements = File.join('ios', 'Runner', 'Runner.entitlements'))
+    file = File.join(root, entitlements)
     return [] unless File.exist?(file) && p['content']
     plist_keys = lambda do |dict|
       dict ? dict.elements.to_a('key').map(&:text) : []
@@ -1091,7 +1103,7 @@ module Ship
     capture!('security', 'list-keychains', '-d', 'user', '-s', keychain, *old_list)
     profiles = File.join(Dir.home, 'Library', 'MobileDevice', 'Provisioning Profiles')
     FileUtils.mkdir_p(profiles)
-    File.binwrite(File.join(profiles, "#{prof['uuid']}.mobileprovision"), Base64.decode64(prof['content']))
+    (prof.is_a?(Array) ? prof : [prof]).each { |pr| File.binwrite(File.join(profiles, "#{pr['uuid']}.mobileprovision"), Base64.decode64(pr['content'])) }
     yield
   ensure
     if dir
@@ -1102,7 +1114,7 @@ module Ship
     lock&.close
   end
 
-  def build_ipa(name, number, dist, prof)
+  def build_ipa(name, number, dist, prof, extra_profiles = {})
     export = File.join(Dir.mktmpdir('ship-export-'), 'ExportOptions.plist')
     File.write(export, [
       '<?xml version="1.0" encoding="UTF-8"?>',
@@ -1112,7 +1124,7 @@ module Ship
       "<key>teamID</key><string>#{team_id}</string>",
       '<key>signingStyle</key><string>manual</string>',
       "<key>signingCertificate</key><string>#{signing_identity(dist)}</string>",
-      "<key>provisioningProfiles</key><dict><key>#{bundle_id}</key><string>#{prof['name']}</string></dict>",
+      "<key>provisioningProfiles</key><dict>#{extra_profiles.merge(bundle_id => prof).map { |b, pr| "<key>#{b}</key><string>#{pr['name']}</string>" }.join}</dict>",
       '<key>uploadSymbols</key><true/>',
       '</dict></plist>'
     ].join("\n"))
@@ -1150,18 +1162,24 @@ module Ship
     bid = ensure_bundle_id!
     dist = ensure_distribution!
     prof = ensure_profile!(bid, dist)
+    ext = ios_extensions.to_h do |e|
+      ebid = ensure_bundle_id!(e['bundle_id'], e['capabilities'], e['target'])
+      [e['bundle_id'], ensure_profile!(ebid, dist, e['bundle_id'], e['entitlements']).merge('target' => e['target'])]
+    end
     UI.message("Version #{name} (#{number})")
-    with_ios_signing(dist, prof) do
-      Fastlane::Actions::UpdateCodeSigningSettingsAction.run(
-        path: File.join(root, 'ios', 'Runner.xcodeproj'),
-        use_automatic_signing: false,
-        team_id: team_id,
-        targets: ['Runner'],
-        build_configurations: ['Release'],
-        code_sign_identity: signing_identity(dist),
-        profile_name: prof['name']
-      )
-      build_ipa(name, number, dist, prof)
+    with_ios_signing(dist, [prof, *ext.values]) do
+      [['Runner', prof], *ext.values.map { |pr| [pr['target'], pr] }].each do |target, pr|
+        Fastlane::Actions::UpdateCodeSigningSettingsAction.run(
+          path: File.join(root, 'ios', 'Runner.xcodeproj'),
+          use_automatic_signing: false,
+          team_id: team_id,
+          targets: [target],
+          build_configurations: ['Release'],
+          code_sign_identity: signing_identity(dist),
+          profile_name: pr['name']
+        )
+      end
+      build_ipa(name, number, dist, prof, ext)
     end
   end
 
@@ -2308,6 +2326,10 @@ platform :ios do
     bid = Ship.ensure_bundle_id!
     dist = Ship.ensure_distribution!
     prof = Ship.ensure_profile!(bid, dist)
+    Ship.ios_extensions.each do |e|
+      ep = Ship.ensure_profile!(Ship.ensure_bundle_id!(e['bundle_id'], e['capabilities'], e['target']), dist, e['bundle_id'], e['entitlements'])
+      UI.success("Extension #{e['target']}: profile '#{ep['name']}'")
+    end
     UI.success("Signing ready: certificate #{dist['name']}, profile '#{prof['name']}'")
     Ship.app_record_help unless Ship.asc_app
   end
