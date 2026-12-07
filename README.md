@@ -89,6 +89,16 @@ based on `Flutter/Generated.xcconfig`) so it carries the app's version, and Runn
 phase must come before "Thin Binary", or Xcode reports a dependency cycle. Maya's
 `tools/add-notification-extension.rb` adds such a target with the xcodeproj gem, from any OS.
 
+## App Store custom product pages
+
+`ios custom_page page:<folder>` builds a custom product page from `fastlane/custom_pages/<folder>/`: `page.yml`
+(`name:`, shown only in App Store Connect; `deep_link:`, where the page's Open button lands, iOS 18+; use the app's
+own URL scheme, a universal link may not fire right after install), `<locale>/promotional_text.txt` and
+`<locale>/*_APP_IPHONE_69.png` screenshots. Run again to update it (a new draft version). `submit:true` sends it to
+App Review, which Apple does apart from app versions; `delete:true` removes it. The page has its own URL (printed),
+works without keywords, and up to 70 exist per app. Apple keeps the app's name and icon on every page. Google Play
+custom store listings have no API: Play Console only.
+
 ## App layout
 
 ```

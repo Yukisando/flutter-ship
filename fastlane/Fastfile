@@ -2446,6 +2446,122 @@ platform :ios do
     UI.success("#{name} (#{build.version}) is waiting for App Review. It goes live by itself once approved.")
   end
 
+  # Custom product page from fastlane/custom_pages/<page>/ (App Store Connect API; Apple has no fastlane action):
+  #   page.yml                  name: (shown only in App Store Connect), deep_link: (iOS 18+, e.g. myapp://town)
+  #   <locale>/promotional_text.txt
+  #   <locale>/*_APP_IPHONE_69.png   screenshots, display type taken from the file name like deliver
+  # Creates the page or a new draft version of it, fills it, prints its URL. submit:true sends it to App Review
+  # (Apple reviews pages apart from app versions). delete:true removes the page.
+  desc 'Create or update a custom product page: ios custom_page page:<folder> [submit:true] [delete:true]'
+  lane :custom_page do |options|
+    slug = options[:page] or UI.user_error!('page:<folder under fastlane/custom_pages> is required')
+    dir = File.join(Ship.root, 'fastlane', 'custom_pages', slug)
+    UI.user_error!("No #{dir}") unless Dir.exist?(dir)
+    conf = File.exist?(File.join(dir, 'page.yml')) ? YAML.load_file(File.join(dir, 'page.yml')) : {}
+    name = conf['name'] || slug
+    Ship::Vault.sync!
+    a = Ship.asc_app or next Ship.app_record_help
+    c = Spaceship::ConnectAPI.client.tunes_request_client
+    data = ->(resp) { (resp.respond_to?(:body) ? resp.body : resp)['data'] }
+    pages = data.call(c.get("v1/apps/#{a.id}/appCustomProductPages", { limit: 200 }))
+    page = pages.find { |pg| pg.dig('attributes', 'name') == name }
+
+    if options[:delete]
+      next UI.important("No page named #{name}") unless page
+      c.delete("v1/appCustomProductPages/#{page['id']}")
+      next UI.success("Deleted custom product page #{name}")
+    end
+
+    locales = Dir.children(dir).select { |d| File.directory?(File.join(dir, d)) }.sort
+    UI.user_error!("#{dir} has no <locale> folder") if locales.empty?
+    promo = ->(loc) { f = File.join(dir, loc, 'promotional_text.txt'); File.exist?(f) ? File.read(f).strip : nil }
+
+    if page
+      # Pages are edited through a new draft version; an open draft is reused.
+      versions = data.call(c.get("v1/appCustomProductPages/#{page['id']}/appCustomProductPageVersions", { limit: 50 }))
+      version = versions.find { |v| %w[PREPARE_FOR_SUBMISSION REJECTED DEVELOPER_REJECTED].include?(v.dig('attributes', 'state')) }
+      version ||= data.call(c.post('v1/appCustomProductPageVersions', { data: {
+        type: 'appCustomProductPageVersions',
+        relationships: { appCustomProductPage: { data: { type: 'appCustomProductPages', id: page['id'] } } }
+      } }))
+    else
+      body = { data: {
+        type: 'appCustomProductPages', attributes: { name: name },
+        relationships: {
+          app: { data: { type: 'apps', id: a.id } },
+          appCustomProductPageVersions: { data: [{ type: 'appCustomProductPageVersions', id: '${version}' }] }
+        }
+      }, included: [
+        { type: 'appCustomProductPageVersions', id: '${version}',
+          relationships: { appCustomProductPageLocalizations: {
+            data: locales.each_index.map { |i| { type: 'appCustomProductPageLocalizations', id: "${loc#{i}}" } } } } },
+        *locales.each_with_index.map do |loc, i|
+          { type: 'appCustomProductPageLocalizations', id: "${loc#{i}}",
+            attributes: { locale: loc, promotionalText: promo.call(loc) }.compact }
+        end
+      ] }
+      page = data.call(c.post('v1/appCustomProductPages', body))
+      UI.success("Created custom product page #{name}")
+      version = data.call(c.get("v1/appCustomProductPages/#{page['id']}/appCustomProductPageVersions"))
+                .max_by { |v| v.dig('attributes', 'version').to_i }
+    end
+
+    if conf['deep_link']
+      c.patch("v1/appCustomProductPageVersions/#{version['id']}", { data: {
+        type: 'appCustomProductPageVersions', id: version['id'], attributes: { deepLink: conf['deep_link'] }
+      } })
+    end
+
+    have = data.call(c.get("v1/appCustomProductPageVersions/#{version['id']}/appCustomProductPageLocalizations", { limit: 50 }))
+    locales.each do |loc|
+      l10n = have.find { |l| l.dig('attributes', 'locale') == loc }
+      if l10n
+        text = promo.call(loc)
+        c.patch("v1/appCustomProductPageLocalizations/#{l10n['id']}", { data: {
+          type: 'appCustomProductPageLocalizations', id: l10n['id'], attributes: { promotionalText: text }
+        } }) if text
+      else
+        l10n = data.call(c.post('v1/appCustomProductPageLocalizations', { data: {
+          type: 'appCustomProductPageLocalizations', attributes: { locale: loc, promotionalText: promo.call(loc) }.compact,
+          relationships: { appCustomProductPageVersion: { data: { type: 'appCustomProductPageVersions', id: version['id'] } } }
+        } }))
+      end
+      shots = Dir.glob(File.join(dir, loc, '*.png')).sort.group_by { |f| f[/_(APP_[A-Z0-9_]+)\.png\z/, 1] }
+      sets = data.call(c.get("v1/appCustomProductPageLocalizations/#{l10n['id']}/appScreenshotSets", { limit: 50 }))
+      shots.each do |type, files|
+        next UI.important("#{loc}: skipped #{files.size} file(s) without _APP_<TYPE>.png in the name") unless type
+        type = 'APP_IPHONE_67' if type == 'APP_IPHONE_69' # the API files 6.9" screens (1320x2868) under 6.7"
+        set = sets.find { |st| st.dig('attributes', 'screenshotDisplayType') == type }
+        if set
+          data.call(c.get("v1/appScreenshotSets/#{set['id']}/appScreenshots", { limit: 50 }))
+              .each { |shot| c.delete("v1/appScreenshots/#{shot['id']}") }
+        else
+          set = data.call(c.post('v1/appScreenshotSets', { data: {
+            type: 'appScreenshotSets', attributes: { screenshotDisplayType: type },
+            relationships: { appCustomProductPageLocalization: { data: { type: 'appCustomProductPageLocalizations', id: l10n['id'] } } }
+          } }))
+        end
+        files.each { |f| Spaceship::ConnectAPI::AppScreenshot.create(app_screenshot_set_id: set['id'], path: f, wait_for_processing: false) }
+        UI.message("#{loc}: #{files.size} screenshot(s) #{type}")
+      end
+    end
+
+    page = data.call(c.get("v1/appCustomProductPages/#{page['id']}"))
+    UI.success("#{name}: #{page.dig('attributes', 'url')}")
+    next unless options[:submit]
+    sub = data.call(c.post('v1/reviewSubmissions', { data: {
+      type: 'reviewSubmissions', attributes: { platform: 'IOS' },
+      relationships: { app: { data: { type: 'apps', id: a.id } } }
+    } }))
+    c.post('v1/reviewSubmissionItems', { data: {
+      type: 'reviewSubmissionItems',
+      relationships: { reviewSubmission: { data: { type: 'reviewSubmissions', id: sub['id'] } },
+                       appCustomProductPageVersion: { data: { type: 'appCustomProductPageVersions', id: version['id'] } } }
+    } })
+    c.patch("v1/reviewSubmissions/#{sub['id']}", { data: { type: 'reviewSubmissions', id: sub['id'], attributes: { submitted: true } } })
+    UI.success("#{name} sent to App Review. It shows on the App Store once approved.")
+  end
+
   desc 'Pull the version waiting for App Review back out (Remove from Review), e.g. to swap its build. ' \
        'Nothing goes live; the version becomes editable again and `ios submit build:N` sends it back'
   lane :unsubmit do
