@@ -1704,19 +1704,44 @@ module Ship
     nil
   end
 
+  # ENFORCE_APP_CHECK of every deployed 2nd-gen function ([] when none, nil when the API can't be read).
+  def deployed_enforce_flags
+    flags = []
+    token = nil
+    loop do
+      url = "https://cloudfunctions.googleapis.com/v2/projects/#{firebase['project']}/locations/-/functions?pageSize=200"
+      res = gcp_get(token ? "#{url}&pageToken=#{token}" : url)
+      return nil unless res.is_a?(Hash)
+      flags += (res['functions'] || []).map { |f| f.dig('serviceConfig', 'environmentVariables', 'ENFORCE_APP_CHECK') }
+      token = res['nextPageToken']
+      break if token.to_s.empty?
+    end
+    flags
+  rescue StandardError
+    nil
+  end
+
   # Functions enforce App Check when a callable says enforceAppCheck: true, or when the
-  # ENFORCE_APP_CHECK switch (Badalone's pattern) is on in functions/.env.
+  # ENFORCE_APP_CHECK switch (Badalone's pattern) is on. For the switch, what is deployed wins: functions/.env
+  # is often gitignored, so a checkout that lacks it (another PC, Winston) used to read "off" (2026-12-11, Maya).
   def functions_enforcement
     src = Dir.glob(File.join(root, 'functions', '**', '*.{ts,js}'))
              .reject { |f| f.match?(%r{/functions/(node_modules|lib|build)/}) || f.end_with?('.test.ts', '.test.js') }
     return nil if src.empty?
     code = src.map { |f| File.read(f) }.join("\n")
+    return [:ok, 'callables enforce App Check'] if code.match?(/enforceAppCheck:\s*true/)
+    unless code.include?('enforceAppCheck')
+      return [:todo, 'callables do not check App Check: add enforceAppCheck to onCall options']
+    end
+    deployed = code.include?('ENFORCE_APP_CHECK') && firebase['project'] ? deployed_enforce_flags : nil
+    if deployed && !deployed.empty?
+      on = deployed.count('true')
+      return [:ok, "deployed: ENFORCE_APP_CHECK=true on all #{on} functions"] if on == deployed.size
+      return [:todo, "deployed: ENFORCE_APP_CHECK=true on #{on} of #{deployed.size} functions: set it in functions/.env and deploy"]
+    end
     env = Dir.glob(File.join(root, 'functions', '.env*')).map { |f| File.read(f) }.join("\n")
-    on = code.match?(/enforceAppCheck:\s*true/) ||
-         (code.include?('ENFORCE_APP_CHECK') && env.match?(/^ENFORCE_APP_CHECK=true/))
-    if on then [:ok, 'callables enforce App Check']
-    elsif code.include?('enforceAppCheck') then [:todo, 'wired but off: ENFORCE_APP_CHECK=true in functions/.env, then deploy']
-    else [:todo, 'callables do not check App Check: add enforceAppCheck to onCall options']
+    if code.include?('ENFORCE_APP_CHECK') && env.match?(/^ENFORCE_APP_CHECK=true/) then [:ok, 'callables enforce App Check']
+    else [:todo, 'wired but off: ENFORCE_APP_CHECK=true in functions/.env, then deploy']
     end
   end
 
