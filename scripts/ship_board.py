@@ -19,10 +19,10 @@ version stamp and each app's privacy page, all read live.
 
     python ship_board.py [out.json] [--refresh] [--only Badalone,Seba]
 
-Without out.json it writes to `ship_board_file` in ~/.ship/config.yml (the Ship section of
-home.coldsnap.fr reads it from the mind-palace repo). Apps this run did not check (another
-machine's apps, or ones left out by --only) keep their rows from the file already there, so two
-machines with different checkouts never wipe each other's apps.
+Without out.json it writes to `ship_board_file` in ~/.ship/config.yml. Apps this run did not
+check (left out by --only) keep their rows from the file already there. The Ship section of
+home.coldsnap.fr is fed by one machine only, Winston (mind-palace scripts/winston-ship-board),
+which runs this every 3 hours and posts the file to the dashboard; PCs never update the board.
 """
 import argparse
 import datetime

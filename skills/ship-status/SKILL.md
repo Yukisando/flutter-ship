@@ -49,16 +49,16 @@ the first `[ ]` line says. Do the `Claude:` steps yourself (ship-declare covers 
 
 ## All apps: the Ship Board
 
-The board is the Ship section of Nathan's dashboard, home.coldsnap.fr (the mind-palace site). Its data is one
-file in the mind-palace repo, `ship/board.json` (`ship_board_file` in `~/.ship/config.yml`), so both PCs and
-both Claude accounts update the same board. To refresh it:
+The board is the Ship section of Nathan's dashboard, home.coldsnap.fr (the mind-palace site). **Only Winston,
+his always-on home hub, writes it** (2026-12-11): a container there pulls every app repo with ship.yml, runs
+`ship_board.py --refresh` every 3 hours and posts the rows to the dashboard (mind-palace
+`scripts/winston-ship-board`). Never run `ship_board.py` on a PC to update the board; there is no board file
+to commit. Winston only sees what is pushed, so after any ship step:
 
-1. `git -C ~/Documents/GitHub/mind-palace pull --rebase -q`, then
-   `python $PLUGIN/scripts/ship_board.py --refresh` (each app's lane in turn, a few minutes; `--only
-   Badalone,Seba` for some). Without `--refresh` it reads the last ship-status.json. Apps this machine did not
-   check keep their rows from the file, so the other PC's apps stay on the board.
-2. Commit `ship/board.json` in mind-palace (`ship: refresh <apps>`) and push. The site rebuilds and deploys on
-   the push (about 30 s); nothing else to update.
+1. Record a step no API can read with `$FL ship_status done:<step>` (writes `fastlane/ship-done.yml`), then
+   commit and push the app repo.
+2. `node ~/Documents/GitHub/mind-palace/scripts/claude-link.mjs ship-check <App>`: Winston re-checks that app
+   within a few minutes. `claude-link.mjs ship` prints the whole board (what's left, by app).
 3. Say in a few lines which apps are all green and the open steps worth doing today, `You:` ones first.
 
 Websites listed under `websites:` in `~/.ship/config.yml` (coldsnap.fr) get their own rows, group Website: HTTPS,
@@ -68,9 +68,9 @@ app's privacy page, all read live by `ship_board.py`. A missing portfolio entry 
 The section has a **Today** list: Nathan's open steps whose own prerequisites are done, ranked by how many open
 steps of the same app wait on them, then by minutes. The order and the minutes live in `ship_board.py`
 (`AFTER`, `MINUTES`, `YOURS`): add a new step there when you add one to the lane. The ranking itself is in the
-site's `build.mjs` (mind-palace `site/`). Nathan never ticks anything on the board. When he says he did a step,
-check it (rerun `ship_status`; for a recorded step, look in the console or API first, then `done:<step>`),
-refresh the board, and update the skill if the step taught something.
+site's Worker (`shipSummary` in mind-palace `site/worker.js`). Nathan never ticks anything on the board. When
+he says he did a step, check it (rerun `ship_status`; for a recorded step, look in the console or API first,
+then `done:<step>`), push and `ship-check` it, and update the skill if the step taught something.
 
 An app with no `fastlane/ship.yml` is not on the board; its notes live in `~/.ship/vault/SHIPPING.md` until
 ship-init.
