@@ -36,9 +36,12 @@ and `DATA` at its top from `app_privacy:`; it finds the Apple id itself. It dele
 new ones and prints each status (201 = written). Publish stays a click for the user on the app's App Privacy page
 (`/apps/<apple id>/distribution/privacy`): it states the answers are accurate, and a scripted PATCH of
 `appDataUsagesPublishState` is refused by the permission classifier.
+Once App Privacy has been published, there is no Publish step any more: each write is live at once (U-Turn,
+2026-12-28). So get the user's go for the answers before running the script. The full list of category ids:
+`/iris/v1/appDataUsageCategories?limit=200`.
 
 `app_privacy.data` keys are App Store Connect category ids (EMAIL_ADDRESS, NAME, USER_ID, PURCHASE_HISTORY,
-GAMEPLAY_CONTENT, OTHER_USER_CONTENT, DEVICE_ID, CRASH_DATA, PERFORMANCE_DATA, PRODUCT_INTERACTION, ...), purposes
+GAMEPLAY_CONTENT, OTHER_USER_CONTENT, AUDIO, DEVICE_ID, CRASH_DATA, PERFORMANCE_DATA, PRODUCT_INTERACTION, ...), purposes
 are APP_FUNCTIONALITY, ANALYTICS, PRODUCT_PERSONALIZATION, DEVELOPERS_ADVERTISING, THIRD_PARTY_ADVERTISING,
 OTHER_PURPOSES. `linked: false` only when the data is never tied to an account (Crashlytics without a user id).
 `tracking: true` adds DATA_USED_TO_TRACK_YOU for each tracked category.
