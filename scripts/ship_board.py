@@ -142,8 +142,11 @@ def website_rows(name: str, site: dict) -> list[dict]:
         stamp = max(re.findall(r"\?v=(\d{8})", index) or ["0"])
         changed = subprocess.run(["git", "log", "-1", "--format=%cs", "--", site["portfolio"]], cwd=repo,
                                  capture_output=True, text=True).stdout.strip().replace("-", "")
-        item("asset_version", "Asset version newer than the last portfolio change", stamp >= changed,
-             f"?v={stamp}, portfolio changed {changed}", "Claude: bump ?v= in index.html", 2)
+        # A site whose build versions the file by its content (projects.min.js?v=<hash>) never goes stale.
+        stem = pathlib.PurePosixPath(site["portfolio"]).stem
+        hashed = re.search(rf"{re.escape(stem)}(?:\.min)?\.js\?v=(?!\d{{8}}[a-z]?\")([0-9a-f]{{8,}})\"", index)
+        item("asset_version", "Asset version newer than the last portfolio change", bool(hashed) or stamp >= changed,
+             f"?v={hashed.group(1)}, set from the content" if hashed else f"?v={stamp}, portfolio changed {changed}", "Claude: bump ?v= in index.html", 2)
 
     legal = []
     for app in apps(set()):
